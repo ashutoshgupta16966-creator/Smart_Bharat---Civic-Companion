@@ -31,7 +31,7 @@
 
 ```text
 Smart_Bharat/
-├── client/                     # Frontend React Application (Vite)
+├── frontend/                   # Frontend React Application (Vite)
 │   ├── src/
 │   │   ├── components/         # Reusable UI components & modals
 │   │   ├── App.jsx             # Core Application Routing & View Management
@@ -43,12 +43,15 @@ Smart_Bharat/
 │   ├── package.json            # Frontend Dependencies
 │   ├── vercel.json             # Vercel Single-Page App Redirect Config
 │   └── vite.config.js          # Vite Build Configuration
-├── node_modules/               # Server Dependencies
-├── uploads/                    # Local storage for reported issue photo uploads
+├── backend/                    # Node.js/Express Backend API
+│   ├── uploads/                # Local storage for reported issue photo uploads (created at runtime)
+│   ├── package.json            # Backend Dependencies
+│   ├── package-lock.json       # Backend Dependency Lockfile
+│   └── server.js               # Express Server & AI Routing Endpoints
 ├── .gitignore                  # Untracked Git Files
 ├── .vercelignore               # Excluded deployment files
-├── package.json                # Root Server Dependencies
-├── server.js                   # Node.js/Express Backend Server & Gemini API Endpoints
+├── package.json                # Root Monorepo Scripts
+└── vercel.json                 # Root Vercel Frontend Deployment Config
 ```
 ---
 

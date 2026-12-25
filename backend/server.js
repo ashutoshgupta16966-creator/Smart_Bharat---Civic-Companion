@@ -7,11 +7,12 @@ import { fileURLToPath } from 'url';
 import multer from 'multer';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 
-// Load environment variables
-dotenv.config();
-
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// Load environment variables (prefer backend/.env, fall back to repo root .env)
+dotenv.config({ path: path.join(__dirname, '.env') });
+dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -39,8 +40,9 @@ app.options('*', cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Setup multer for mock file uploads
-const upload = multer({ dest: 'uploads/' });
+// Setup multer for mock file uploads (always inside backend/uploads/)
+const UPLOADS_DIR = path.join(__dirname, 'uploads');
+const upload = multer({ dest: UPLOADS_DIR });
 
 // Database path for civic issues
 const DB_FILE = path.join(__dirname, 'db.json');
@@ -186,7 +188,7 @@ const startupAnthropic = getAnthropicApiKey();
 if (startupAnthropic) {
   console.log("[Startup] Anthropic API key detected successfully.");
 } else {
-  console.log("[Startup] NOTE: ANTHROPIC_API_KEY is not set in environment. Claude tiers will pass silently to Gemini tiers.");
+  console.log("[Startup] NOTE: ANTHROPIC_API_KEY is not set in environment. Claude fallback tiers will be skipped.");
 }
 
 // Global reference for document verification
@@ -195,19 +197,18 @@ let genAI = startupGemini;
 // ─── Hierarchical Multi-Model Fallback Architecture ───────────────────────────
 //
 // Sequentially attempted models in exact order:
-//   1. claude-opus-4.8   (Primary reasoning & complex generation)
-//   2. claude-sonnet-4.6  (Secondary analysis & structured output)
-//   3. gemini-3.8-flash   (Fast fallback tier 1)
-//   4. gemini-3.7-flash   (Fast fallback tier 2)
-//   5. gemini-3.6-flash   (Final backup tier)
+//   1. gemini-3.8-flash   (Primary - fast & low cost)
+//   2. gemini-3.6-flash   (Fallback 1)
+//   3. claude-fable-5     (Fallback 2)
+//   4. claude-sonnet-5    (Fallback 3 - final backup)
 //
 // Execution guarantees:
-//   - Strict 35-second (35,000ms) timeout cap per model request.
+//   - Strict 25-second (25,000ms) timeout cap per model request.
+//   - Missing provider API keys are skipped silently to the next tier.
 //   - If any tier times out, hits HTTP 429 rate limit, or throws HTTP 5xx server error,
 //     the failure is caught silently without crashing and passes immediately to the next tier.
 //   - Existing system instructions, multilingual formatting, and response schemas are preserved.
 //   - Logs which model tier successfully fulfilled the request for debugging.
-//   - Throws a clean user-friendly error only if all 5 models fail.
 
 function buildFallbackChain() {
   const envModels = process.env.AI_MODELS || process.env.GEMINI_MODELS;
@@ -227,38 +228,31 @@ function buildFallbackChain() {
   return [
     {
       tier: 1,
-      provider: 'anthropic',
-      model: 'claude-opus-4.8',
-      displayName: 'Claude Opus 4.8',
-      role: 'Primary reasoning & complex generation'
-    },
-    {
-      tier: 2,
-      provider: 'anthropic',
-      model: 'claude-sonnet-4.6',
-      displayName: 'Claude Sonnet 4.6',
-      role: 'Secondary analysis & structured output'
-    },
-    {
-      tier: 3,
       provider: 'gemini',
       model: 'gemini-3.8-flash',
       displayName: 'Gemini 3.8 Flash',
-      role: 'Fast fallback tier 1'
+      role: 'Primary - fast & low cost'
     },
     {
-      tier: 4,
-      provider: 'gemini',
-      model: 'gemini-3.7-flash',
-      displayName: 'Gemini 3.7 Flash',
-      role: 'Fast fallback tier 2'
-    },
-    {
-      tier: 5,
+      tier: 2,
       provider: 'gemini',
       model: 'gemini-3.6-flash',
       displayName: 'Gemini 3.6 Flash',
-      role: 'Final backup tier'
+      role: 'Fallback 1'
+    },
+    {
+      tier: 3,
+      provider: 'anthropic',
+      model: 'claude-fable-5',
+      displayName: 'Claude Fable 5',
+      role: 'Fallback 2'
+    },
+    {
+      tier: 4,
+      provider: 'anthropic',
+      model: 'claude-sonnet-5',
+      displayName: 'Claude Sonnet 5',
+      role: 'Fallback 3 - final backup'
     }
   ];
 }
@@ -266,10 +260,10 @@ function buildFallbackChain() {
 const FALLBACK_CHAIN = buildFallbackChain();
 
 // ─── Timeout configuration ───────────────────────────────────────────────────
-// MODEL_TIMEOUT_MS  — hard cap per model attempt (35 s).
+// MODEL_TIMEOUT_MS  — hard cap per model attempt (25 s).
 // CHUNK_STALL_MS    — if no new chunk arrives within this window, declare stalled (15 s).
 // Both timers are cleaned up in finally blocks immediately when the call settles.
-const MODEL_TIMEOUT_MS = 35000;
+const MODEL_TIMEOUT_MS = 25000;
 const CHUNK_STALL_MS   = 15000;
 
 // ─── System instruction builder (language-aware) ───────────────────────────
@@ -353,7 +347,7 @@ async function streamClaudeModel(apiKey, model, displayName, prompt, systemInstr
   };
 
   return new Promise((resolve, reject) => {
-    // Hard 35 s cap
+    // Hard 25 s cap
     hardTimer = setTimeout(() => {
       const err = new Error(`Timeout: ${displayName} (${model}) exceeded ${MODEL_TIMEOUT_MS / 1000}s hard cap. Collected ${partialText.length} chars.`);
       err.status = 408;
@@ -520,7 +514,7 @@ async function streamGeminiModel(geminiClient, model, displayName, contents, sys
  * - Each model is called in streaming mode (Claude SSE / Gemini generateContentStream).
  * - Text chunks are collected into `partialText` as they arrive.
  * - A model is considered failed when:
- *     (a) 35 s hard cap is exceeded, OR
+ *     (a) 25 s hard cap is exceeded, OR
  *     (b) no new chunk for 15 s (stall), OR
  *     (c) the stream throws an error (429, 5xx, network, billing, invalid model).
  * - On failure: if partialText has content, the next model receives a continuation
@@ -559,10 +553,16 @@ async function generateCivicChatResponse(prompt, language = 'English') {
       let result;
 
       if (provider === 'anthropic') {
-        if (!anthropicApiKey) throw new Error('ANTHROPIC_API_KEY is not configured');
+        if (!anthropicApiKey) {
+          console.warn(`[AIChat] [Tier ${tier}/${FALLBACK_CHAIN.length}] ↷ SKIPPED ${displayName} (${model}) | type=no_key | msg="ANTHROPIC_API_KEY is not configured"`);
+          continue;
+        }
         result = await streamClaudeModel(anthropicApiKey, model, displayName, effectivePrompt, systemInstruction);
       } else if (provider === 'gemini') {
-        if (!geminiClient) throw new Error('GEMINI_API_KEY is not configured');
+        if (!geminiClient) {
+          console.warn(`[AIChat] [Tier ${tier}/${FALLBACK_CHAIN.length}] ↷ SKIPPED ${displayName} (${model}) | type=no_key | msg="GEMINI_API_KEY is not configured"`);
+          continue;
+        }
         const contents = [{ role: 'user', parts: [{ text: effectivePrompt }] }];
         result = await streamGeminiModel(geminiClient, model, displayName, contents, systemInstruction);
       } else {
@@ -574,7 +574,7 @@ async function generateCivicChatResponse(prompt, language = 'English') {
       const tierDuration = Date.now() - tierStart;
       const totalDuration = Date.now() - requestStart;
 
-      console.log(`[AIChat] [Tier ${tier}] ✓ SUCCESS ${displayName} in ${tierDuration}ms`
+      console.log(`[AIChat] [Tier ${tier}] ✓ SUCCESS ${displayName} (${model}) in ${tierDuration}ms`
         + ` | chars_this_tier=${result.text.length} | total_chars=${finalText.length}`
         + ` | continuation=${useContinuation} | total_request=${totalDuration}ms`);
 
@@ -763,7 +763,7 @@ app.put('/api/issues/:id', (req, res) => {
 });
 
 /**
- * Attempt one Claude / Anthropic multimodal API call with AbortController timeout (35s).
+ * Attempt one Claude / Anthropic multimodal API call with AbortController timeout (25s).
  * Returns raw JSON text.
  */
 async function tryClaudeVisionModel(apiKey, model, displayName, verifyPrompt, fileBuffer, mimeType) {
@@ -859,7 +859,7 @@ const callWithTimeout = (promise, ms, label) => {
 };
 
 /**
- * Attempt one Gemini multimodal API call with timeout (35s).
+ * Attempt one Gemini multimodal API call with timeout (25s).
  * Returns raw JSON text.
  */
 async function tryGeminiVisionModel(geminiClient, model, displayName, verifyPrompt, fileBuffer, mimeType) {
@@ -957,7 +957,8 @@ app.post('/api/verify-document', upload.single('document'), async (req, res) => 
           if (provider === 'anthropic') {
             const anthropicApiKey = getAnthropicApiKey();
             if (!anthropicApiKey) {
-              throw new Error('ANTHROPIC_API_KEY is not configured');
+              console.warn(`[DocVerify] [Tier ${tier}/${FALLBACK_CHAIN.length}] ↷ SKIPPED ${displayName} (${model}) — ANTHROPIC_API_KEY is not configured`);
+              continue;
             }
             resultText = await tryClaudeVisionModel(
               anthropicApiKey,
@@ -969,7 +970,8 @@ app.post('/api/verify-document', upload.single('document'), async (req, res) => 
             );
           } else if (provider === 'gemini') {
             if (!genAI) {
-              throw new Error('GEMINI_API_KEY is not configured');
+              console.warn(`[DocVerify] [Tier ${tier}/${FALLBACK_CHAIN.length}] ↷ SKIPPED ${displayName} (${model}) — GEMINI_API_KEY is not configured`);
+              continue;
             }
             resultText = await tryGeminiVisionModel(
               genAI,
@@ -1096,9 +1098,9 @@ app.post('/api/verify-document', upload.single('document'), async (req, res) => 
 });
 
 // Serve frontend in production mode
-const clientDistPath = path.join(__dirname, 'client', 'dist');
-const rootDistPath = path.join(__dirname, 'dist');
-const staticPath = fs.existsSync(clientDistPath) ? clientDistPath : rootDistPath;
+const frontendDistPath = path.join(__dirname, '..', 'frontend', 'dist');
+const rootDistPath = path.join(__dirname, '..', 'dist');
+const staticPath = fs.existsSync(frontendDistPath) ? frontendDistPath : rootDistPath;
 
 app.use(express.static(staticPath));
 

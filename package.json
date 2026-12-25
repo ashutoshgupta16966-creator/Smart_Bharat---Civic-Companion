@@ -1,16 +1,15 @@
 {
   "name": "smart-bharat-civic-companion",
+  "private": true,
   "version": "1.0.0",
   "description": "Smart Bharat - AI-Powered Civic Companion for PromptWars 2026",
-  "main": "server.js",
-  "type": "module",
   "scripts": {
-    "start": "node server.js",
-    "server": "nodemon server.js",
-    "client": "npm run dev --prefix client",
+    "start": "npm start --prefix backend",
+    "server": "npm run dev --prefix backend",
+    "client": "npm run dev --prefix frontend",
     "dev": "concurrently \"npm run server\" \"npm run client\"",
-    "build": "npm install --prefix client && npm run build --prefix client",
-    "install-all": "npm install && npm install --prefix client"
+    "build": "npm install --prefix backend && npm install --prefix frontend && npm run build --prefix frontend",
+    "install-all": "npm install && npm install --prefix backend && npm install --prefix frontend"
   },
   "keywords": [
     "civic",
@@ -22,15 +21,7 @@
   ],
   "author": "Antigravity",
   "license": "ISC",
-  "dependencies": {
-    "@google/generative-ai": "^0.21.0",
-    "cors": "^2.8.5",
-    "dotenv": "^16.4.5",
-    "express": "^4.19.2",
-    "multer": "^1.4.5-lts.1"
-  },
   "devDependencies": {
-    "concurrently": "^8.2.2",
-    "nodemon": "^3.1.0"
+    "concurrently": "^8.2.2"
   }
 }

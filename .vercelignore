@@ -1,4 +1,5 @@
 # Backend files — not needed for Vercel static frontend deployment
+backend/
 server.js
 Dockerfile
 db.json
